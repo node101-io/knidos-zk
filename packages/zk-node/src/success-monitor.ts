@@ -1,13 +1,18 @@
 import mongoose from 'mongoose';
 import pino from 'pino';
 
-import { sendAppriseNotification } from './services/apprise.js';
+import { sendAppriseNotification, type AppriseNotification } from './services/apprise.js';
 import { getQueueStatus } from './services/queue-status.js';
-import { getSuccessMonitorPolicy } from './services/success-monitor-policy.js';
+import {
+  CHECK_INTERVAL_MS,
+  HEALTHY_STATE,
+  decideNotification,
+  getSuccessMonitorPolicy,
+} from './services/success-monitor-policy.js';
 import { successMonitorEnv } from './success-monitor-env.js';
 
 const PIPELINES = ['zkTLS', 'noir', 'zkVerify'] as const;
-const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+type Pipeline = (typeof PIPELINES)[number];
 const policy = getSuccessMonitorPolicy(successMonitorEnv.ZKTLS_WINDOW_MINUTES);
 
 const logger = pino({
@@ -15,7 +20,11 @@ const logger = pino({
   serializers: { error: pino.stdSerializers.err },
 });
 
+// Kept in memory only: a restart during an outage repeats the alert once.
+let state = HEALTHY_STATE;
+
 async function checkSuccessCounts(): Promise<void> {
+  const checkedAt = new Date();
   const status = await getQueueStatus(policy.lookbackMs);
   const counts = {
     zkTLS: status.zkTLS?.SUCCESS ?? 0,
@@ -23,30 +32,54 @@ async function checkSuccessCounts(): Promise<void> {
     zkVerify: status.zkVerify?.SUCCESS ?? 0,
   };
   const unhealthy = PIPELINES.filter((pipeline) => counts[pipeline] < policy.minimumSuccess);
+  const { action, nextState } = decideNotification(state, unhealthy, checkedAt.getTime());
 
-  if (unhealthy.length === 0) {
-    logger.info({ counts }, '[success-monitor] daily check healthy');
-    return;
+  if (action !== 'none') {
+    await sendAppriseNotification(
+      successMonitorEnv.APPRISE_NOTIFY_URL,
+      buildNotification(action, counts, unhealthy, checkedAt),
+      {
+        username: successMonitorEnv.APPRISE_USERNAME,
+        password: successMonitorEnv.APPRISE_PASSWORD,
+      },
+    );
   }
 
-  await sendAppriseNotification(
-    successMonitorEnv.APPRISE_NOTIFY_URL,
-    {
-      title: 'Knidos pipeline alert',
+  // Only reached once any message is out, so a failed send is retried at
+  // the next check.
+  state = nextState;
+  logger.info({ counts, unhealthy, notification: action }, '[success-monitor] check completed');
+}
+
+function buildNotification(
+  action: 'alert' | 'recovered',
+  counts: Record<Pipeline, number>,
+  unhealthy: readonly Pipeline[],
+  checkedAt: Date,
+): AppriseNotification {
+  const footer = ['', `Checked at: ${checkedAt.toISOString()}`];
+
+  if (action === 'recovered') {
+    return {
+      title: 'Knidos pipeline recovered',
       body: [
-        `The following pipelines had fewer than ${policy.minimumSuccess} successes in the last ${policy.lookbackMinutes} minutes:`,
-        ...unhealthy.map((pipeline) => `- ${pipeline}: ${counts[pipeline]}`),
-        '',
-        `Checked at: ${new Date().toISOString()}`,
+        `All pipelines succeeded again in the last ${policy.lookbackMinutes} minutes:`,
+        ...PIPELINES.map((pipeline) => `- ${pipeline}: ${counts[pipeline]}`),
+        ...footer,
       ].join('\n'),
-      type: 'failure',
-    },
-    {
-      username: successMonitorEnv.APPRISE_USERNAME,
-      password: successMonitorEnv.APPRISE_PASSWORD,
-    },
-  );
-  logger.info({ counts, unhealthy }, '[success-monitor] daily alert sent');
+      type: 'success',
+    };
+  }
+
+  return {
+    title: 'Knidos pipeline alert',
+    body: [
+      `The following pipelines had fewer than ${policy.minimumSuccess} successes in the last ${policy.lookbackMinutes} minutes:`,
+      ...unhealthy.map((pipeline) => `- ${pipeline}: ${counts[pipeline]}`),
+      ...footer,
+    ].join('\n'),
+    type: 'failure',
+  };
 }
 
 let checkInProgress = false;
@@ -57,7 +90,7 @@ async function runCheck(): Promise<void> {
   try {
     await checkSuccessCounts();
   } catch (error) {
-    logger.error({ error }, '[success-monitor] daily check failed');
+    logger.error({ error }, '[success-monitor] check failed');
   } finally {
     checkInProgress = false;
   }
@@ -69,7 +102,7 @@ try {
   const interval = setInterval(() => void runCheck(), CHECK_INTERVAL_MS);
   logger.info(
     {
-      checkIntervalHours: 24,
+      checkIntervalMinutes: CHECK_INTERVAL_MS / 60_000,
       successLookbackMinutes: policy.lookbackMinutes,
       minimumSuccess: policy.minimumSuccess,
       windowMinutes: successMonitorEnv.ZKTLS_WINDOW_MINUTES,

@@ -177,6 +177,26 @@ describe('processZkTLSJob', () => {
     );
   });
 
+  it('keeps waiting on an SDK attestation timeout once the defer cap is reached', async () => {
+    const task = buildTask({ deferCount: 50 });
+    mockFindById.mockResolvedValue(task);
+    mockRunZkTLSProcessor.mockRejectedValue({
+      code: '00002',
+      message: 'The verification process timed out. Please try again later.',
+    });
+
+    await processZkTLSJob(0, buildJob(task._id.toString()) as never, buildCtx());
+
+    expect(mockUpdateTaskStatus).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        status: 'DEFERRED',
+        deferReason: 'primus_attestor_unresponsive',
+        deferCount: 50,
+      }),
+    );
+  });
+
   it('preserves explicit defer decisions from the capacity manager', async () => {
     const task = buildTask({ deferCount: 2 });
     mockFindById.mockResolvedValue(task);
