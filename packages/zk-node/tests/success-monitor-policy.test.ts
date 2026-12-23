@@ -1,3 +1,4 @@
+import { utils as ethersUtils } from 'ethers';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -5,6 +6,7 @@ import {
   HEALTHY_STATE,
   decideNotification,
   getSuccessMonitorPolicy,
+  isWalletLow,
 } from '../src/services/success-monitor-policy.js';
 
 describe('success monitor policy', () => {
@@ -60,5 +62,17 @@ describe('success monitor notifications', () => {
     );
 
     expect([broken.action, partial.action, again.action]).toEqual(['alert', 'none', 'alert']);
+  });
+});
+
+describe('wallet balance threshold', () => {
+  it.each([
+    { eth: '0.02', wasLow: false, low: false },
+    { eth: '0.0199', wasLow: false, low: true },
+    // Reclaimed fees lift the balance over the threshold without a top-up.
+    { eth: '0.0209', wasLow: true, low: true },
+    { eth: '0.025', wasLow: true, low: false },
+  ])('$eth ETH after low=$wasLow is low=$low', ({ eth, wasLow, low }) => {
+    expect(isWalletLow(ethersUtils.parseEther(eth), wasLow)).toBe(low);
   });
 });

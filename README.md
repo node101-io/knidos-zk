@@ -145,6 +145,11 @@ With a 360-minute window, this means at least 1 success per pipeline in the roll
 12-hour window. Switching the scheduler window automatically updates the monitoring
 window on the next monitor restart.
 
+The same hourly check reads the balance of the Primus wallet (`PRIMUS_USER_ADDRESS`),
+which pays for every zkTLS submit: once it is empty, waiting windows fail. It alerts below
+0.02 ETH and reports the recovery at 0.025 ETH, tracked separately from the pipelines. If
+the RPC does not answer, the check is only logged.
+
 The monitor uses the existing Apprise deployment. Configure its exact notify endpoint
 in the gitignored `.env`. If Apprise stores the mail destination under a key, include
 that key in the path:

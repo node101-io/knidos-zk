@@ -171,7 +171,9 @@ function deferFromSnapshot(
       : new Date(Date.now() + BATCH_WAIT_MS);
 
   log('defer', s, { reason, deferUntil });
-  return deferTaskDecision({ reason, deferUntil, sourceError });
+  // Waiting for a slot is not an error of this task. Counting it would let a
+  // long wait use up the budget, so the next real error fails the window.
+  return deferTaskDecision({ reason, deferUntil, sourceError, consumesDeferBudget: false });
 }
 
 async function withdrawTimedOut(limit: number): Promise<string[]> {
