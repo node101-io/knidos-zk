@@ -163,7 +163,7 @@ describe('submitWithCapacity — capacity decisions', () => {
       reason: 'primus_capacity_full_wait',
       deferUntil: new Date(1_776_538_412_000 + 900_000 + 15_000),
       sourceError: undefined,
-      consumesDeferBudget: true,
+      consumesDeferBudget: false,
     });
   });
 
@@ -193,6 +193,7 @@ describe('submitWithCapacity — capacity decisions', () => {
     expect(result).toMatchObject({
       action: 'defer',
       reason: 'primus_capacity_batch_wait',
+      consumesDeferBudget: false,
     });
     expect(withdrawBalance).not.toHaveBeenCalled();
   });
@@ -231,7 +232,7 @@ describe('submitWithCapacity — capacity decisions', () => {
       reason: 'primus_capacity_full_wait',
       deferUntil: new Date(1_776_538_412_000 + 900_000 + 15_000),
       sourceError: exhaustError,
-      consumesDeferBudget: true,
+      consumesDeferBudget: false,
     });
   });
 
@@ -259,6 +260,7 @@ describe('submitWithCapacity — capacity decisions', () => {
     expect(result).toMatchObject({
       action: 'defer',
       reason: 'primus_capacity_retry',
+      consumesDeferBudget: true,
     });
   });
 });

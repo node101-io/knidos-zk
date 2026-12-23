@@ -38,6 +38,9 @@ services:
       APPRISE_PASSWORD: '${APPRISE_PASSWORD:?set APPRISE_PASSWORD in .env}'
       APPRISE_USERNAME: '${APPRISE_USERNAME:?set APPRISE_USERNAME in .env}'
       MONGO_URI: '${MONGO_URI}'
+      PRIMUS_CHAIN_ID: '${PRIMUS_CHAIN_ID:-84532}'
+      PRIMUS_USER_ADDRESS: '${PRIMUS_USER_ADDRESS:?set PRIMUS_USER_ADDRESS in .env}'
+      RPC_URL: '${RPC_URL:-https://sepolia.base.org}'
       ZKTLS_WINDOW_MINUTES: '${ZKTLS_WINDOW_MINUTES:-60}'
     command: ['node', 'packages/zk-node/dist/src/success-monitor.js']
 

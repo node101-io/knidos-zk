@@ -1,3 +1,5 @@
+import { utils as ethersUtils, type BigNumber } from 'ethers';
+
 const MS_PER_MINUTE = 60 * 1000;
 
 export const CHECK_INTERVAL_MS = 60 * MS_PER_MINUTE;
@@ -58,4 +60,17 @@ export function decideNotification(
   }
 
   return { action: 'none', nextState: { ...state, unhealthy } };
+}
+
+// Measured on Base Sepolia in December 2026: an attestor outage spends
+// about 0.0014 ETH a day (healthy: 0.0003), so this leaves around two weeks
+// to top up, or two days at our gas fee cap.
+export const WALLET_LOW_BELOW = ethersUtils.parseEther('0.02');
+// Reclaimed Primus fees move the balance up by as much as 0.001 ETH at
+// once. Without this gap that would report a recovery and a new alert every
+// few hours around the threshold.
+export const WALLET_RECOVERED_AT = ethersUtils.parseEther('0.025');
+
+export function isWalletLow(balance: BigNumber, wasLow: boolean): boolean {
+  return balance.lt(wasLow ? WALLET_RECOVERED_AT : WALLET_LOW_BELOW);
 }
