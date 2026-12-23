@@ -27,6 +27,7 @@ import {
   getTransientRpcDelayMs,
   isAttestorTransport,
   isDeferredTaskDecision,
+  isSubmitSpent,
   type DeferredTaskDecision,
 } from '../../primus/errors.js';
 import { MAX_FILLS, MAX_RAW_FILLS_BYTES } from '../../shared/circuit-limits.js';
@@ -165,6 +166,9 @@ async function resumePrimusFlow(
           );
           continue;
         }
+        // Retrying this submit can only fail the same way, so the next run
+        // must start from a fresh one.
+        if (isSubmitSpent(err)) await clearPrimusCheckpoint(taskId);
         throw err;
       }
       await setPrimusCheckpoint(taskId, { submit, attest });

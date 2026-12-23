@@ -14,10 +14,25 @@ import { PermanentTaskError, collectErrorStrings } from '../utils/error.js';
 // text tokens below, and deferred on a flat delay with no backoff.
 const RATE_LIMIT_TOKENS = ['operation too frequent', 'too many requests'] as const;
 const ATTEST_START_FAILED_CODE = '00000';
-// How long a task waits after its attestation child was killed or died.
-// The assigned attestor is not answering; the on-chain submit stays
-// checkpointed so a retry within taskTimeout costs no gas. Outages have
-// lasted hours, so this wait is exempt from MAX_DEFERS.
+// The SDK polled the addon for its full 2 minutes and got no result. This
+// is how a dead attestor usually looks: the SDK gives up before
+// attest-runner's own timeout does. On 2026-12-22 its "timed out" text
+// matched the RPC tokens below, so an outage spent every window's defer
+// budget and failed them for good.
+const ATTEST_TIMED_OUT_CODE = '00002';
+// The attestor could not read the task from the chain. In production this
+// comes back seconds after our submit was mined, i.e. the attestor's RPC
+// has not caught up yet, so the same submit is worth retrying.
+const TASK_LOOKUP_FAILED_CODE = '-10104';
+// The attestor will never accept this submit again: it is already
+// completed, out of attempts (15), or past its 15 minutes. The window is
+// still provable, but only with a fresh submit; see processor.ts.
+const SPENT_SUBMIT_CODES = ['-10101', '-10103', '-10111'] as const;
+// How long a task waits when the assigned attestor is not answering: its
+// attestation timed out, or the child running it was killed or died. The
+// on-chain submit stays checkpointed, so a retry within taskTimeout costs
+// no gas. Outages have lasted hours, so this wait is exempt from
+// MAX_DEFERS.
 const ATTESTOR_UNRESPONSIVE_DELAY_MS = 5 * 60_000;
 const RATE_LIMIT_DELAY_SECONDS = 30;
 const RATE_LIMIT_MAX_DELAY_SECONDS = 300;
@@ -134,12 +149,12 @@ export type ErrorClass =
   | 'unknown';
 
 export function classifyError(err: unknown): ErrorClass {
-  if (err instanceof AttestationChildError) return 'primus_attestor_unresponsive';
+  if (isAttestorUnresponsive(err)) return 'primus_attestor_unresponsive';
   if (isPrimusAttestStartFailure(err)) return 'primus_attest_start_failed';
   if (isPrimusRateLimited(err)) return 'primus_rate_limited';
   if (isPermanentFailure(err)) return 'permanent';
   if (isAttestorTransport(err)) return 'primus_attestor_transient';
-  if (isRpcTransient(err)) return 'primus_rpc_transient';
+  if (isRpcTransient(err) || isRetryableTaskError(err)) return 'primus_rpc_transient';
   return 'unknown';
 }
 
@@ -179,10 +194,26 @@ function isPrimusRateLimited(error: unknown): boolean {
   return RATE_LIMIT_TOKENS.some((token) => text.includes(token));
 }
 
-function isPrimusAttestStartFailure(error: unknown): boolean {
+function hasErrorCode(error: unknown, codes: readonly string[]): boolean {
   return collectErrorFieldValues(error, new Set(['code'])).some(
-    (value) => value === ATTEST_START_FAILED_CODE,
+    (value) => typeof value === 'string' && codes.includes(value),
   );
+}
+
+function isPrimusAttestStartFailure(error: unknown): boolean {
+  return hasErrorCode(error, [ATTEST_START_FAILED_CODE]);
+}
+
+function isAttestorUnresponsive(error: unknown): boolean {
+  return error instanceof AttestationChildError || hasErrorCode(error, [ATTEST_TIMED_OUT_CODE]);
+}
+
+export function isSubmitSpent(error: unknown): boolean {
+  return hasErrorCode(error, SPENT_SUBMIT_CODES);
+}
+
+function isRetryableTaskError(error: unknown): boolean {
+  return isSubmitSpent(error) || hasErrorCode(error, [TASK_LOOKUP_FAILED_CODE]);
 }
 
 // Every value stored under one of `keys` anywhere in the error graph,
@@ -285,7 +316,7 @@ export function decideZkTLSError(
     return { action: 'fail' };
   }
 
-  if (error instanceof AttestationChildError) {
+  if (isAttestorUnresponsive(error)) {
     return deferTaskDecision({
       reason: 'primus_attestor_unresponsive',
       deferUntil: new Date(now() + ATTESTOR_UNRESPONSIVE_DELAY_MS),
@@ -326,7 +357,7 @@ export function decideZkTLSError(
     });
   }
 
-  if (isRpcTransient(error)) {
+  if (isRpcTransient(error) || isRetryableTaskError(error)) {
     return deferTaskDecision({
       reason: 'primus_rpc_transient',
       deferUntil: new Date(now() + getTransientRpcDelayMs()),

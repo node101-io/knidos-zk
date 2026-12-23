@@ -57,7 +57,9 @@ Capacity note: a window can hold at most **16 fills**. The binding limit is the 
 
 `zkTLS` uses Primus-aware backpressure. The runtime defers tasks when Primus capacity is constrained and reclaims fees from timed-out tasks only when the backlog justifies the settlement gas.
 
-The attestation itself runs in a child process (`primus/attest-child.ts`) with a hard timeout. A hung MPC session or a native addon that exits the process therefore costs one attempt, not the daemon: the task is deferred as `primus_attestor_unresponsive` for 5 minutes, keeps its on-chain submit checkpoint so the retry costs no gas, and that wait does not count toward the defer cap. The SDK's `00000` error ("Too many requests", really "the addon could not start an attestation") is deferred on a flat delay rather than treated as rate limiting.
+The attestation itself runs in a child process (`primus/attest-child.ts`) with a hard timeout. A hung MPC session or a native addon that exits the process therefore costs one attempt, not the daemon: the task is deferred as `primus_attestor_unresponsive` for 5 minutes, and that wait does not count toward the defer cap, so an outage never fails a window. The SDK's own 2-minute attestation timeout (`00002`), which is how a dead attestor usually shows up, is handled the same way. The on-chain submit stays checkpointed, so a retry within the 15-minute task timeout costs no gas; with more than about 7 windows waiting on the single worker, each retry comes too late for that and pays for a new submit.
+
+Task errors the attestor reports are retried every minute, up to the defer cap: `-10104` (the attestor has not seen the submit on chain yet) keeps the submit, while `-10101`, `-10103` and `-10111` (already completed, out of attempts, or past 15 minutes) drop it so the next run submits again. The SDK's `00000` error ("Too many requests", really "the addon could not start an attestation") is deferred on a flat delay rather than treated as rate limiting.
 
 For Base Sepolia reliability, keep `RPC_URL` as the primary endpoint and optionally set `RPC_FALLBACK_URLS` to a comma-separated list of secondary RPCs. Read-only JSON-RPC calls will fail over across that list on transient 429/5xx or transport errors; `eth_sendRawTransaction` stays pinned to the primary endpoint.
 
@@ -131,11 +133,13 @@ Make sure the server's public IP is whitelisted in Atlas Network Access.
 
 ### Success notifications
 
-`success-monitor` checks pipeline success counts when it starts and once every 24 hours
+`success-monitor` checks pipeline success counts when it starts and once every hour
 after that. Its policy follows the scheduler configuration: the lookback is twice
 `ZKTLS_WINDOW_MINUTES`, and the minimum success count for each pipeline is one, since a
-window is a single proof. If any pipeline is below the threshold, it sends one
-notification through Apprise. Healthy checks are only logged.
+window is a single proof. It sends a notification through Apprise when a pipeline drops
+below the threshold, a reminder every 24 hours while any pipeline is still down, and one
+message when all of them are healthy again. Every check is logged. What was already
+reported is kept in memory, so restarting the monitor during an outage repeats the alert.
 
 With a 360-minute window, this means at least 1 success per pipeline in the rolling
 12-hour window. Switching the scheduler window automatically updates the monitoring
@@ -290,12 +294,16 @@ pnpm test
 ## Scripts
 
 ```bash
-# Retry all failed tasks (resets them to PENDING)
+# Retry all failed tasks (resets them to PENDING with a fresh defer budget)
 pnpm tasks:retry
 
 # Retry only specific pipeline types
 pnpm tasks:retry --type=zkTLS
 pnpm tasks:retry --type=zkTLS,noir
+
+# Retry only windows that start at or after a given time. Retries always prove
+# the currently configured account, so use this after HYPERLIQUID_USER_ADDRESS changes.
+pnpm tasks:retry --type=zkTLS --since=2026-11-06T10:00:00Z
 
 # Dev-only: keep the newest 3 zkTLS scheduler waves and prune older
 # zkTLS tasks only when status is PENDING or QUEUED.

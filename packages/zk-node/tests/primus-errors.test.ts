@@ -1,7 +1,18 @@
+import { ZkAttestationError } from '@primuslabs/network-core-sdk/dist/classes/Error.js';
 import { describe, expect, it } from 'vitest';
 
-import { AttestationChildError, classifyError, decideZkTLSError } from '../src/primus/errors.js';
-import { PermanentTaskError } from '../src/utils/error.js';
+import {
+  AttestationChildError,
+  classifyError,
+  decideZkTLSError,
+  isSubmitSpent,
+} from '../src/primus/errors.js';
+import { PermanentTaskError, serializeError } from '../src/utils/error.js';
+
+// The attestation child hands SDK errors to the daemon in this shape.
+function sdkError(code: ConstructorParameters<typeof ZkAttestationError>[0]): unknown {
+  return serializeError(new ZkAttestationError(code, '', { retcode: '1' }));
+}
 
 describe('decideZkTLSError', () => {
   it('classifies Primus attestor websocket transport failures separately from RPC failures', () => {
@@ -145,6 +156,55 @@ describe('decideZkTLSError', () => {
         consumesDeferBudget: false,
       });
     }
+  });
+
+  it('treats the SDK attestation timeout as an unresponsive attestor, past the defer cap', () => {
+    const error = sdkError('00002');
+
+    expect(classifyError(error)).toBe('primus_attestor_unresponsive');
+    expect(
+      decideZkTLSError(error, {
+        currentDeferCount: 50,
+        now: () => Date.parse('2026-04-23T00:00:00.000Z'),
+      }),
+    ).toEqual({
+      action: 'defer',
+      reason: 'primus_attestor_unresponsive',
+      deferUntil: new Date('2026-04-23T00:05:00.000Z'),
+      sourceError: error,
+      consumesDeferBudget: false,
+    });
+  });
+
+  it.each([
+    { code: '-10104', submitSpent: false },
+    { code: '-10101', submitSpent: true },
+    { code: '-10103', submitSpent: true },
+    { code: '-10111', submitSpent: true },
+  ] as const)('retries SDK task error $code within the defer cap', ({ code, submitSpent }) => {
+    const error = sdkError(code);
+
+    expect(classifyError(error)).toBe('primus_rpc_transient');
+    expect(isSubmitSpent(error)).toBe(submitSpent);
+    expect(
+      decideZkTLSError(error, {
+        currentDeferCount: 0,
+        now: () => Date.parse('2026-04-23T00:00:00.000Z'),
+      }),
+    ).toEqual({
+      action: 'defer',
+      reason: 'primus_rpc_transient',
+      deferUntil: new Date('2026-04-23T00:01:00.000Z'),
+      sourceError: error,
+      consumesDeferBudget: true,
+    });
+    expect(decideZkTLSError(error, { currentDeferCount: 50 })).toEqual({ action: 'fail' });
+  });
+
+  it('keeps other SDK task errors terminal', () => {
+    expect(decideZkTLSError(sdkError('-10108'), { currentDeferCount: 0 })).toEqual({
+      action: 'fail',
+    });
   });
 
   it('keeps insufficient-funds failures terminal', () => {

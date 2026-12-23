@@ -1,9 +1,9 @@
 import { Buffer } from 'node:buffer';
 
-interface AppriseNotification {
+export interface AppriseNotification {
   title: string;
   body: string;
-  type: 'failure';
+  type: 'failure' | 'success';
 }
 
 interface AppriseBasicAuth {
